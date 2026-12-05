@@ -19,6 +19,7 @@ classifiers = [
 	"Programming Language :: Python :: 3.12",
 	"Programming Language :: Python :: 3.13",
 	"Programming Language :: Python :: 3.14",
+	"Programming Language :: Python :: 3.15",
 	"Topic :: Scientific/Engineering :: Artificial Intelligence",
 	"Typing :: Typed",
 ]
@@ -31,7 +32,7 @@ dependencies = [
 	"sentence-transformers>=5.4,<7",  # non-tensor `modality` key since v5.4
 	"tqdm>=4",
 	"numpy>=2",
-	"pyarrow>=20.0.0,<21.0.0",  # last version with stubs
+	"pyarrow>=26",
 	"faiss-gpu>=1.14.3",  # only these versions are official
 	"datasets>=3",
 	"pydantic>=2.11",  # PEP 695 support
@@ -40,7 +41,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-	"pyarrow-stubs==20.0.0.20251215",  # last maintained version
 	"pyrefly",
 	"pytest>=9.0",  # first version with TOML support
 	"pytest-benchmark>=5.2.3",  # first version with pytest 9 support
