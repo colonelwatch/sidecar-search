@@ -12,9 +12,14 @@ DocumentEmbeddingBatch = Sequence[tuple[str, torch.Tensor]]
 def get_model(
     model_name: str, bf16: bool, trust_remote_code: bool
 ) -> SentenceTransformer:
+    # accepts "model_id" or "model_id@revision" (one "@", both parts non-empty)
+    model_id, sep, revision = model_name.partition("@")
+    if not model_id or (sep and (not revision or "@" in revision)):
+        raise ValueError(f'invalid model name "{model_name}"')
     return SentenceTransformer(
-        model_name,
+        model_id,
         trust_remote_code=trust_remote_code,
+        revision=revision or None,
         model_kwargs={"dtype": torch.bfloat16 if bf16 else torch.float16},
     )
 

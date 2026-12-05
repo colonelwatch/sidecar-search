@@ -60,23 +60,70 @@ def assert_embeddings_close(
     )
 
 
-@pytest.mark.parametrize("bf16", (True, False))
-def test_get_model(monkeypatch: pytest.MonkeyPatch, bf16: bool) -> None:
+@pytest.fixture
+def mock_sentence_transformer(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     mock_cls: MagicMock = create_autospec(  # duck-typing as MagicMock
         spec=SentenceTransformer
     )
     monkeypatch.setattr(encode, "SentenceTransformer", mock_cls)
+    return mock_cls
 
+
+@pytest.mark.parametrize(
+    ("model_name", "model_id", "revision"),
+    (
+        ("asdfgh", "asdfgh", None),
+        ("asdfgh@refs/pr/42", "asdfgh", "refs/pr/42"),
+        (
+            "asdfgh@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+            "asdfgh",
+            "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        ),
+    ),
+)
+def test_get_model_parses_revision(
+    mock_sentence_transformer: MagicMock,
+    model_name: str,
+    model_id: str,
+    revision: str | None,
+) -> None:
+    bf16 = False
+    trust_remote_code = True
+    _ = get_model(model_name, bf16, trust_remote_code)
+
+    mock_sentence_transformer.assert_called_once_with(
+        model_id,
+        trust_remote_code=trust_remote_code,
+        revision=revision,
+        model_kwargs={"dtype": torch.float16},
+    )
+
+
+@pytest.mark.parametrize("bf16", (True, False))
+def test_get_model_bf16_dtype(
+    mock_sentence_transformer: MagicMock,
+    bf16: bool,
+) -> None:
     model_name = "asdfgh"
     trust_remote_code = True
     _ = get_model(model_name, bf16, trust_remote_code)
 
-    expected_model_kwargs = {"dtype": torch.bfloat16 if bf16 else torch.float16}
-    mock_cls.assert_called_once_with(
+    expected_dtype = torch.bfloat16 if bf16 else torch.float16
+    mock_sentence_transformer.assert_called_once_with(
         model_name,
         trust_remote_code=trust_remote_code,
-        model_kwargs=expected_model_kwargs,
+        revision=None,
+        model_kwargs={"dtype": expected_dtype},
     )
+
+
+@pytest.mark.parametrize("model_name", ("foo@", "@rev", "foo@bar@baz"))
+def test_get_model_raises_on_invalid_name(
+    mock_sentence_transformer: MagicMock, model_name: str
+) -> None:
+    with pytest.raises(ValueError):
+        _ = get_model(model_name, False, False)
+    mock_sentence_transformer.assert_not_called()
 
 
 def make_mock_model(
