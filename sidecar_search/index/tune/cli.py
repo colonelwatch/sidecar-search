@@ -1,3 +1,5 @@
+__lazy_modules__ = ["torch"]
+
 import json
 from typing import Self, cast, override
 

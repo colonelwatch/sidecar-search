@@ -1,3 +1,5 @@
+__lazy_modules__ = ["torch", "torch.cuda"]
+
 import pytest
 import torch.cuda
 

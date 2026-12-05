@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets", "faiss", "numpy"]
+
 import re
 from typing import Self, override
 

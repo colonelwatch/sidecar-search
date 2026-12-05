@@ -1,3 +1,5 @@
+__lazy_modules__ = ["numpy", "numpy.typing", "pyarrow", "pyarrow.dataset", "torch"]
+
 import sqlite3
 from pathlib import Path
 from typing import Literal, cast

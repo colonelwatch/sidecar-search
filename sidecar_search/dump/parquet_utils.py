@@ -1,3 +1,5 @@
+__lazy_modules__ = ["pyarrow", "pyarrow.parquet"]
+
 from pathlib import Path
 
 import pyarrow as pa

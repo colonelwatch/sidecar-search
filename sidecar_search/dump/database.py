@@ -1,3 +1,5 @@
+__lazy_modules__ = ["pyarrow", "torch"]
+
 import sqlite3
 from collections.abc import Generator, Sequence
 from itertools import batched

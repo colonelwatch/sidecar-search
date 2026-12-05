@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets", "datasets.config"]
+
 from pathlib import Path
 from shutil import rmtree
 from sys import stderr

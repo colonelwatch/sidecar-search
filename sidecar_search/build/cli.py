@@ -1,3 +1,5 @@
+__lazy_modules__ = ["torch"]
+
 import json
 import sys
 from collections.abc import Iterator, Sequence

@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets"]
+
 from abc import ABC, abstractmethod
 from pathlib import Path
 

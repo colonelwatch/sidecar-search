@@ -1,3 +1,5 @@
+__lazy_modules__ = ["tqdm"]
+
 import sqlite3
 from collections.abc import Generator, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor

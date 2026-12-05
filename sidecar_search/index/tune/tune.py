@@ -1,3 +1,5 @@
+__lazy_modules__ = ["faiss", "numpy", "numpy.typing"]
+
 import faiss
 import numpy as np
 import numpy.typing as npt

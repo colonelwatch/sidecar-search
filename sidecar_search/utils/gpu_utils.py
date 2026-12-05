@@ -1,3 +1,5 @@
+__lazy_modules__ = ["torch"]
+
 import os
 import weakref
 from collections import deque

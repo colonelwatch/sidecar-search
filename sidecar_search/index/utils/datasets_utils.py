@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets", "datasets.utils.typing", "numpy", "torch"]
+
 from collections.abc import Generator
 from pathlib import Path
 from typing import cast

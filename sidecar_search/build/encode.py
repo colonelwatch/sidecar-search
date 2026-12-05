@@ -1,3 +1,5 @@
+__lazy_modules__ = ["sentence_transformers", "torch"]
+
 from collections.abc import Callable, Generator, Iterator, Sequence
 
 import torch
@@ -6,7 +8,7 @@ from sentence_transformers import SentenceTransformer
 from sidecar_search.utils.gpu_utils import imap_multi_gpu
 
 DocumentIdBatch = Sequence[tuple[str, str]]
-DocumentEmbeddingBatch = Sequence[tuple[str, torch.Tensor]]
+DocumentEmbeddingBatch = Sequence[tuple[str, "torch.Tensor"]]
 
 
 def get_model(

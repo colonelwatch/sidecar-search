@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets", "datasets.fingerprint"]
+
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path

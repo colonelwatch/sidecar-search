@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets", "numpy", "torch", "tqdm"]
+
 from pathlib import Path
 from typing import Any, TypedDict, Unpack
 
@@ -16,7 +18,7 @@ type NDMemmap[T: np.generic] = np.memmap[Any, np.dtype[T]]
 
 
 class MemmapKwargs(TypedDict):
-    dataset: Dataset
+    dataset: "Dataset"
     shape: tuple[int, int]
     normalize: bool
 
@@ -69,7 +71,7 @@ class MemmapBuilder:
         return embeddings
 
 
-class MemmapProvisioner(Provisioner[NDMemmap[np.float32]]):
+class MemmapProvisioner(Provisioner["NDMemmap[np.float32]"]):
     def __init__(self, **kwargs: Unpack[MemmapKwargs]) -> None:
         super().__init__(**kwargs)
         self._shape = kwargs["shape"]

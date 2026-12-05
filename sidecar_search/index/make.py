@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets", "faiss", "faiss.contrib.ondisk", "torch", "tqdm"]
+
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,8 +23,8 @@ SHARD_SIZE = 1048576  # keep temporary shard sizes small to save on RAM
 
 class MakeIndexKwargs(TypedDict):
     empty_index_path: Path
-    dataset: Dataset
-    holdouts: torch.Tensor | None
+    dataset: "Dataset"
+    holdouts: "torch.Tensor | None"
     d: int
     normalize: bool
 

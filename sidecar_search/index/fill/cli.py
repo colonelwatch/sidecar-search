@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets"]
+
 import json
 from pathlib import Path
 from shutil import copy

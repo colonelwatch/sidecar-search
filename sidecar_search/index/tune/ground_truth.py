@@ -1,3 +1,5 @@
+__lazy_modules__ = ["datasets", "numpy", "numpy.typing", "torch", "tqdm"]
+
 from collections.abc import Generator, Iterator
 from functools import reduce
 from typing import TypedDict, Unpack, cast
@@ -15,8 +17,8 @@ from ..utils.datasets_utils import iter_tensors
 
 
 class GroundTruthKwargs(TypedDict):
-    dataset: Dataset
-    queries: Dataset
+    dataset: "Dataset"
+    queries: "Dataset"
     do_inner_product_search: bool
     k: int
 
@@ -154,7 +156,7 @@ class GroundTruthBuilder:
         return gt_ids, gt_scores
 
 
-class GroundTruthProvisioner(Provisioner[Dataset]):
+class GroundTruthProvisioner(Provisioner["Dataset"]):
     def __init__(self, **kwargs: Unpack[GroundTruthKwargs]) -> None:
         super().__init__(**kwargs)
 
