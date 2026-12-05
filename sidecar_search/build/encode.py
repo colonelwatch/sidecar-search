@@ -15,7 +15,7 @@ def get_model(
     return SentenceTransformer(
         model_name,
         trust_remote_code=trust_remote_code,
-        model_kwargs={"torch_dtype": torch.bfloat16 if bf16 else torch.float16},
+        model_kwargs={"dtype": torch.bfloat16 if bf16 else torch.float16},
     )
 
 
@@ -26,10 +26,13 @@ def encode_faster(
 ) -> torch.Tensor:
     model.eval()
 
-    # Tokenize (which yields a dict) then do a non-blocking transfer
+    # Preprocess (which yields a dict) then do a non-blocking transfer
+    # NOTE: since v5.4 the dict may carry non-tensor metadata entries
+    #       (e.g. `modality: "text"`), so only tensors get moved
     features = {
         k: v.to(model.device, non_blocking=True)
-        for k, v in model.tokenize(sentences).items()
+        for k, v in model.preprocess(sentences).items()
+        if isinstance(v, torch.Tensor)
     }
 
     with torch.no_grad():

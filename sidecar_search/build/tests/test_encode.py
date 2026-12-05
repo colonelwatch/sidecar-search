@@ -71,7 +71,7 @@ def test_get_model(monkeypatch: pytest.MonkeyPatch, bf16: bool) -> None:
     trust_remote_code = True
     _ = get_model(model_name, bf16, trust_remote_code)
 
-    expected_model_kwargs = {"torch_dtype": torch.bfloat16 if bf16 else torch.float16}
+    expected_model_kwargs = {"dtype": torch.bfloat16 if bf16 else torch.float16}
     mock_cls.assert_called_once_with(
         model_name,
         trust_remote_code=trust_remote_code,
@@ -80,7 +80,7 @@ def test_get_model(monkeypatch: pytest.MonkeyPatch, bf16: bool) -> None:
 
 
 def make_mock_model(
-    tokenize_return_value: dict[str, torch.Tensor] | None = None,
+    preprocess_return_value: dict[str, torch.Tensor] | None = None,
     forward_return_value: dict[str, torch.Tensor] | None = None,
 ) -> MagicMock:
     mock_model = MagicMock(spec=SentenceTransformer)
@@ -88,8 +88,8 @@ def make_mock_model(
     mock_model.device = "cpu"
     mock_model.to.return_value = mock_model
 
-    if tokenize_return_value is not None:
-        mock_model.tokenize.return_value = tokenize_return_value
+    if preprocess_return_value is not None:
+        mock_model.preprocess.return_value = preprocess_return_value
 
     if forward_return_value is not None:
         mock_model.forward.return_value = forward_return_value
@@ -106,7 +106,7 @@ def test_encode_faster() -> None:
 
     results = encode_faster(mock_model, sentences)
 
-    mock_model.tokenize.assert_called_once_with(sentences)
+    mock_model.preprocess.assert_called_once_with(sentences)
     mock_model.forward.assert_called_once_with(features)
     assert torch.equal(results, embeddings[EMBEDDING_KEY])
 
@@ -166,7 +166,7 @@ class TestPipelinedEncoder:
 
         for i, mock_model in zip(cycles, cycle(mock_models)):
             mock_model.to.assert_called_with(f"cuda:{i}")
-            mock_model.tokenize.assert_called_with([f"document{i}"])
+            mock_model.preprocess.assert_called_with([f"document{i}"])
 
         for i, batch in zip(cycle(range(n_gpus)), results):
             assert batch == [(f"id{i}", torch.tensor([[i]]))]
