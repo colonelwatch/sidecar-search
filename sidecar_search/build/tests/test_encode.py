@@ -1,9 +1,10 @@
+import copy
 import json
 import lzma
+import re
 from collections.abc import Callable
-from itertools import batched, chain, cycle, repeat
+from itertools import batched, chain, repeat
 from pathlib import Path
-from typing import Any, cast
 from unittest.mock import ANY, MagicMock, create_autospec
 
 import numpy as np
@@ -21,12 +22,17 @@ from ..encode import DocumentEmbeddingBatch, PipelinedEncoder, encode_faster, ge
 EMBEDDING_KEY = "sentence_embedding"  # from SentenceTransformer `.encode`
 
 
-@pytest.fixture
+# NOTE: session-scoped so the model is loaded once, but each caller still gets
+#       its own clone
+@pytest.fixture(scope="session")
 def encoder_model_factory() -> Callable[[], SentenceTransformer]:
-    def model_factory() -> SentenceTransformer:
-        return get_model("sentence-transformers/all-MiniLM-L6-v2", False, False)
+    # loading is slow and `PipelinedEncoder` wants one instance per GPU, so
+    # load once and clone per call
+    model = get_model("sentence-transformers/all-MiniLM-L6-v2", False, False)
 
-    _ = model_factory()  # warm-up cache (TODO: can the model be cloned?)
+    def model_factory() -> SentenceTransformer:
+        return copy.deepcopy(model)
+
     return model_factory
 
 
@@ -127,8 +133,11 @@ def test_get_model_raises_on_invalid_name(
 
 
 def make_mock_model(
+    *,
     preprocess_return_value: dict[str, torch.Tensor] | None = None,
+    preprocess: Callable[[list[str]], dict[str, torch.Tensor]] | None = None,
     forward_return_value: dict[str, torch.Tensor] | None = None,
+    forward: Callable[[dict[str, torch.Tensor]], dict[str, torch.Tensor]] | None = None,
 ) -> MagicMock:
     mock_model = MagicMock(spec=SentenceTransformer)
 
@@ -137,9 +146,13 @@ def make_mock_model(
 
     if preprocess_return_value is not None:
         mock_model.preprocess.return_value = preprocess_return_value
+    if preprocess is not None:
+        mock_model.preprocess.side_effect = preprocess
 
     if forward_return_value is not None:
         mock_model.forward.return_value = forward_return_value
+    if forward is not None:
+        mock_model.forward.side_effect = forward
 
     return mock_model
 
@@ -149,7 +162,9 @@ def test_encode_faster() -> None:
     features = {"key": torch.arange(10).reshape(1, -1)}
     embeddings = {EMBEDDING_KEY: torch.arange(10).reshape(1, -1)}
 
-    mock_model = make_mock_model(features, embeddings)
+    mock_model = make_mock_model(
+        preprocess_return_value=features, forward_return_value=embeddings
+    )
 
     results = encode_faster(mock_model, sentences)
 
@@ -173,50 +188,113 @@ def test_encode_faster_integration(
     assert_embeddings_close(embeddings, expect_embeddings)
 
 
+def make_echo_model(documents: list[str]) -> MagicMock:
+    # a model whose "embedding" is its input, so routing is checkable
+    by_document = {doc: i for i, doc in enumerate(documents)}
+
+    return make_mock_model(
+        preprocess=lambda sentences: {
+            "features": torch.tensor([[by_document[s]] for s in sentences])
+        },
+        forward=lambda features: {EMBEDDING_KEY: features["features"]},
+    )
+
+
+def make_echo_models(
+    documents: list[str],
+) -> tuple[Callable[[], MagicMock], list[MagicMock]]:
+    # a model factory for the encoder, and the models it hands out
+    models: list[MagicMock] = []
+
+    def provision() -> MagicMock:
+        mock_model = make_echo_model(documents)
+        models.append(mock_model)
+        return mock_model
+
+    return provision, models
+
+
+@pytest.fixture
+def mock_imap_multi_gpu(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    # a new iterator on each call, not (earlier-consumed) one as return_value
+    mock_imap: MagicMock = create_autospec(spec=imap_multi_gpu)
+    mock_imap.side_effect = lambda *args, **kwargs: iter([])
+    monkeypatch.setattr(encode, "imap_multi_gpu", mock_imap)
+    return mock_imap
+
+
 @pytest.mark.usefixtures("mock_gpu_env")
 class TestPipelinedEncoder:
-    def test_tasks_per_gpu_arg_passed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        mock_imap = cast(  # duck-typing as MagicMock
-            MagicMock, create_autospec(spec=imap_multi_gpu)
-        )
-        mock_imap.side_effect = lambda *args, **kwargs: (x for x in iter([]))
-        monkeypatch.setattr(encode, "imap_multi_gpu", mock_imap)
-
-        tasks_per_gpu = 10
+    def test_tasks_per_gpu_arg_passed(self, mock_imap_multi_gpu: MagicMock) -> None:
+        tasks_per_gpu = 7
         encoder = PipelinedEncoder(make_mock_model, tasks_per_gpu=tasks_per_gpu)
-        batches = iter([])
+        _ = list(encoder.encode(iter([[("id", "document")]])))
+        mock_imap_multi_gpu.assert_called_once_with(
+            ANY, ANY, tasks_per_gpu=tasks_per_gpu
+        )
+
+    @pytest.mark.parametrize("batch_count", [6, 7])
+    @pytest.mark.parametrize("window_batches", [3, 4])
+    def test_one_scheduler_spans_the_stream(
+        self, mock_imap_multi_gpu: MagicMock, batch_count: int, window_batches: int
+    ) -> None:
+        encoder = PipelinedEncoder(make_mock_model, window_batches=window_batches)
+        batches = iter([[(f"id{i}", f"document{i}")] for i in range(batch_count)])
         _ = list(encoder.encode(batches))
 
-        mock_imap.assert_called_once_with(ANY, ANY, tasks_per_gpu=tasks_per_gpu)
+        mock_imap_multi_gpu.assert_called_once()
+        scheduled = mock_imap_multi_gpu.call_args.args[1]
+        window_count = batch_count // window_batches
+        remainder = batch_count % window_batches
+        assert [len(chunk) for chunk in scheduled] == (
+            [window_batches] * window_count + ([remainder] if remainder else [])
+        )
 
-    def test_round_robin_encode(self) -> None:
-        counter = 0
-        mock_models: list[MagicMock] = []
-
-        def provision_mock_model() -> Any:
-            nonlocal counter
-            embedding = torch.tensor([[counter]])
-            mock_model = make_mock_model(
-                forward_return_value={"sentence_embedding": embedding}
-            )
-            mock_models.append(mock_model)
-            counter += 1
-            return mock_model
-
-        n_gpus = torch.cuda.device_count()
-        cycles = list(chain(range(n_gpus), range(n_gpus)))
-
-        encoder = PipelinedEncoder(provision_mock_model)
-        batches = ([(f"id{i}", f"document{i}")] for i in cycles)
+    def test_encodes_a_window_by_length(self) -> None:
+        documents = ["xxx0", "x1", "xxx2", "x3"]
+        provision, models = make_echo_models(documents)
+        encoder = PipelinedEncoder(provision, window_batches=2)
+        batches = iter(
+            [
+                [
+                    ("id0", documents[0]),
+                    ("id1", documents[1]),
+                    ("id2", documents[2]),
+                ],
+                [("id3", documents[3])],
+            ]
+        )
 
         results = list(encoder.encode(batches))
+        chunks = [list(call.args[0]) for call in models[0].preprocess.call_args_list]
+        actual = [[(id_, embd.tolist()) for id_, embd in batch] for batch in results]
 
-        for i, mock_model in zip(cycles, cycle(mock_models)):
-            mock_model.to.assert_called_with(f"cuda:{i}")
-            mock_model.preprocess.assert_called_with([f"document{i}"])
+        assert chunks == [["x1", "x3", "xxx0"], ["xxx2"]]
+        assert actual == [
+            [("id0", [0]), ("id1", [1]), ("id2", [2])],
+            [("id3", [3])],
+        ]
 
-        for i, batch in zip(cycle(range(n_gpus)), results):
-            assert batch == [(f"id{i}", torch.tensor([[i]]))]
+    def test_round_robin_over_gpus(self) -> None:
+        n_gpus = torch.cuda.device_count()
+
+        # one document per batch, so routing is all that is in play, and two
+        # rounds of them, so no GPU gets away with just its first task
+        documents = [f"doc{i}" for i in range(2 * n_gpus)]
+        provision, models = make_echo_models(documents)
+        encoder = PipelinedEncoder(provision, window_batches=1)
+        batches = iter([[(f"id{i}", doc)] for i, doc in enumerate(documents)])
+
+        _ = list(encoder.encode(batches))
+
+        routed = {
+            doc: mock_model.to.call_args.args[0]
+            for mock_model in models
+            for call in mock_model.preprocess.call_args_list
+            for doc in call.args[0]
+        }
+        expected = {documents[i]: f"cuda:{i % n_gpus}" for i in range(len(documents))}
+        assert routed == expected
 
     def test_empty_iterator(self) -> None:
         encoder = PipelinedEncoder(make_mock_model)
@@ -229,6 +307,11 @@ class TestPipelinedEncoder:
         batches = iter([[]])
         results = list(encoder.encode(batches))
         assert results == [[]]
+
+    @pytest.mark.parametrize("window_batches", [0, -1])
+    def test_raise_on_non_positive_window(self, window_batches: int) -> None:
+        with pytest.raises(ValueError, match=re.escape("window_batches must be >= 1")):
+            _ = PipelinedEncoder(make_mock_model, window_batches=window_batches)
 
 
 @pytest.mark.integration

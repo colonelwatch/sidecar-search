@@ -1,6 +1,7 @@
 __lazy_modules__ = ["sentence_transformers", "torch"]
 
 from collections.abc import Callable, Generator, Iterator, Sequence
+from itertools import accumulate, batched, chain, pairwise
 
 import torch
 from sentence_transformers import SentenceTransformer
@@ -54,31 +55,59 @@ class PipelinedEncoder:
         self,
         model_factory: Callable[[], SentenceTransformer],
         tasks_per_gpu: int = 1,
+        window_batches: int = 4,
     ) -> None:
+        if window_batches < 1:
+            raise ValueError("window_batches must be >= 1")
         self._models = [
             model_factory().to(f"cuda:{i}") for i in range(torch.cuda.device_count())
         ]
         self._tasks_per_gpu = tasks_per_gpu
+        self._window_batches = window_batches
 
     def encode(
         self, batches: Iterator[DocumentIdBatch]
     ) -> Generator[DocumentEmbeddingBatch, None, None]:
-        yield from imap_multi_gpu(
-            self._encode_batch, batches, tasks_per_gpu=self._tasks_per_gpu
+        # windows come back as batches, so flatten them back out
+        encoded = imap_multi_gpu(
+            self._encode_window,
+            batched(batches, self._window_batches),
+            tasks_per_gpu=self._tasks_per_gpu,
         )
+        yield from chain.from_iterable(encoded)
 
-    def _encode_batch(
-        self, device: torch.device, batch: DocumentIdBatch
-    ) -> DocumentEmbeddingBatch:
-        ids, documents = self._transpose(batch)
+    def _encode_window(
+        self, device: torch.device, window: Sequence[DocumentIdBatch]
+    ) -> list[DocumentEmbeddingBatch]:
         model = self._models[device.index]
-        return list(zip(ids, encode_faster(model, documents)))
-
-    @staticmethod
-    def _transpose(batch: DocumentIdBatch) -> tuple[list[str], list[str]]:
         ids: list[str] = []
         documents: list[str] = []
-        for id_, document in batch:
-            ids.append(id_)
-            documents.append(document)
-        return ids, documents
+        lengths: list[int] = []  # documents per batch, batches may be short
+        for batch in window:
+            lengths.append(len(batch))
+            ids.extend(id_ for id_, _ in batch)
+            documents.extend(document for _, document in batch)
+
+        # chunks pad out to their longest document, so encode in length order
+        by_length = sorted(range(len(documents)), key=lambda i: len(documents[i]))
+
+        # NOTE: one chunk per batch, sized by that batch, which may be short
+        bounds = list(accumulate(lengths, initial=0))
+        embeddings: dict[int, torch.Tensor] = {}
+        for start, stop in pairwise(bounds):
+            chunk = by_length[start:stop]
+            for pos, embedding in zip(
+                chunk, encode_faster(model, [documents[i] for i in chunk]), strict=True
+            ):
+                embeddings[pos] = embedding
+
+        return [
+            list(
+                zip(
+                    ids[start:stop],
+                    (embeddings[pos] for pos in range(start, stop)),
+                    strict=True,
+                )
+            )
+            for start, stop in pairwise(bounds)
+        ]
