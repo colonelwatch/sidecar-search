@@ -82,7 +82,7 @@ class TestPersistentCache:
         assert dir_path_1 == dir_path_2
 
 
-def test_get_cache_dir(monkeypatch: pytest.MonkeyPatch):
+def test_get_cache_dir(monkeypatch: pytest.MonkeyPatch) -> None:
     path_mock = MagicMock()
     mock = MagicMock()
     mock.get.return_value = path_mock
@@ -94,14 +94,14 @@ def test_get_cache_dir(monkeypatch: pytest.MonkeyPatch):
     assert ret is path_mock
 
 
-def test_seal_persistence_cache(monkeypatch: pytest.MonkeyPatch):
+def test_seal_persistence_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     mock = MagicMock()
     monkeypatch.setattr(cache_utils, "cache", mock)
     seal_persistent_cache()
     mock.seal.assert_called_once()
 
 
-def test_clean_persistence_cache(monkeypatch: pytest.MonkeyPatch):
+def test_clean_persistence_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     mock = MagicMock()
     monkeypatch.setattr(cache_utils, "cache", mock)
     clean_persistent_cache()

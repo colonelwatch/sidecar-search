@@ -2,7 +2,6 @@ __lazy_modules__ = ["datasets", "datasets.config"]
 
 from pathlib import Path
 from shutil import rmtree
-from sys import stderr
 from tempfile import TemporaryDirectory
 from threading import Lock
 
@@ -39,7 +38,7 @@ class PersistentCache:
         with self._lock:
             cache_dir_path = self._cache_dir_path
             if cache_dir_path != self._dir_path:
-                raise RuntimeError("Cleaned persistent cache after sealing it")
+                raise RuntimeError("cleaned persistent cache after sealing it")
             if not cache_dir_path.exists():
                 return
             rmtree(cache_dir_path)
@@ -69,7 +68,7 @@ def seal_hf_cache() -> None:
     disable_caching()
 
 
-def clean_hf_cache(dataset: Dataset):
+def clean_hf_cache(dataset: Dataset) -> None:
     # get cache directory path by following the path to an individual cache file
     file_0_path = Path(dataset.cache_files[0]["filename"])
     del dataset
@@ -81,8 +80,7 @@ def clean_hf_cache(dataset: Dataset):
     dataset_name = file_0_path_rel.parts[0]
     cache_name = file_0_path_rel.parts[1]
     if not (dataset_name == "parquet" and "default-" in cache_name):
-        print("error: path integrity check failed", file=stderr)
-        return 1
+        raise RuntimeError("path integrity check failed")
 
     # remove the cache directory
     hf_cache_dir = HF_DATASETS_CACHE / dataset_name / cache_name

@@ -10,7 +10,7 @@ from ..datasets_utils import iter_tensors, load_dataset, resolve_dimensions
 TEST_EMBEDDING_LEN = 3
 
 
-def make_features(embedding_len: int) -> Features:
+def _make_features(embedding_len: int) -> Features:
     return Features(
         {
             "id": Value("string"),
@@ -20,15 +20,15 @@ def make_features(embedding_len: int) -> Features:
     )
 
 
-def make_empty_dataset(embedding_len: int) -> Dataset:
-    features = make_features(embedding_len)
+def _make_empty_dataset(embedding_len: int) -> Dataset:
+    features = _make_features(embedding_len)
     return Dataset.from_dict({name: [] for name in features.to_dict()}, features)
 
 
 class TestLoadDataset:
     @pytest.mark.parametrize("n_files", range(1, 3))
     def test_load(self, n_files: int, tmp_path: Path) -> None:
-        features = make_features(TEST_EMBEDDING_LEN)
+        features = _make_features(TEST_EMBEDDING_LEN)
 
         expected_ids: list[str] = []
         expected_embeddings: list[list[float]] = []
@@ -58,16 +58,16 @@ class TestLoadDataset:
 
 class TestResolveDimensions:
     def test_get_embedding_length(self) -> None:
-        dataset = make_empty_dataset(TEST_EMBEDDING_LEN)
+        dataset = _make_empty_dataset(TEST_EMBEDDING_LEN)
         assert resolve_dimensions(dataset, None) == TEST_EMBEDDING_LEN
 
     def test_pass_explicit_length(self) -> None:
         desired_len = 2
-        dataset = make_empty_dataset(TEST_EMBEDDING_LEN)
+        dataset = _make_empty_dataset(TEST_EMBEDDING_LEN)
         assert resolve_dimensions(dataset, desired_len) == desired_len
 
     def test_raise_on_variable_length(self) -> None:
-        dataset = make_empty_dataset(-1)
+        dataset = _make_empty_dataset(-1)
         with pytest.raises(TypeError):
             _ = resolve_dimensions(dataset, None)
 
@@ -95,7 +95,7 @@ def test_iter_tensors(dataset_len: int, batch_size: int) -> None:
     mapping = {"id": ids, "embedding": embedding, "index": index}
 
     # cast that data to a Dataset
-    features = make_features(TEST_EMBEDDING_LEN)
+    features = _make_features(TEST_EMBEDDING_LEN)
     dataset = Dataset.from_dict(mapping, features)
 
     # set up the expected output
@@ -106,7 +106,9 @@ def test_iter_tensors(dataset_len: int, batch_size: int) -> None:
         torch.tensor(embedding_batch)
         for embedding_batch in batched(embedding, batch_size)
     ]
-    expected_batches = list(zip(expected_index_batches, expected_embedding_batches))
+    expected_batches = list(
+        zip(expected_index_batches, expected_embedding_batches, strict=True)
+    )
 
     batches = list(iter_tensors(dataset, batch_size=batch_size))
 
@@ -118,5 +120,5 @@ def test_iter_tensors(dataset_len: int, batch_size: int) -> None:
         for (index_batch, embedding_batch), (
             expected_index_batch,
             expected_embedding_batch,
-        ) in zip(batches, expected_batches)
+        ) in zip(batches, expected_batches, strict=True)
     )

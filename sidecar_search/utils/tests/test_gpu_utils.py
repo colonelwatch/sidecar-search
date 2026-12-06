@@ -145,7 +145,7 @@ class TestScheduler:
         mock_executor.shutdown.assert_called_once_with()
 
     @pytest.mark.parametrize("action", [iter, next])
-    def test_raises_after_shutdown(
+    def test_raise_on_access_after_shutdown(
         self, action: Callable[[Scheduler[Any]], Any]
     ) -> None:
         scheduler = Scheduler.new(lambda x: x, zip(range(10)), 1)
@@ -211,7 +211,7 @@ class TestIstarmap:
             (_step_context_manager, next),
         ],
     )
-    def test_raises_on_access_after_close(
+    def test_raise_on_access_after_close(
         self,
         close_action: Callable[[istarmap[Any]], Any],
         action: Callable[[istarmap[Any]], Any],
@@ -370,7 +370,7 @@ def test_stream_slot_integration_put_result() -> None:
     assert list(q) == [1, 2]
 
 
-class SentinelException(BaseException):
+class _SentinelException(BaseException):
     pass
 
 
@@ -498,8 +498,8 @@ class TestStream:
 
     def test_finish_forwards_exception(self, mock_cv: NonCallableMagicMock) -> None:
         stream: Stream[Never] = Stream(0, deque(), mock_cv)
-        stream.finish(SentinelException())
-        with pytest.raises(SentinelException):
+        stream.finish(_SentinelException())
+        with pytest.raises(_SentinelException):
             _ = stream.get_result()
 
     @pytest.mark.parametrize("n_items", [0, 1, 2])
@@ -578,12 +578,12 @@ class TestIqueue:
 
     def test_next_raises(self) -> None:
         def raise_on_iter() -> Generator[Never, None, None]:
-            raise SentinelException
+            raise _SentinelException
             yield
 
         items_recv_iter = iqueue(raise_on_iter())
 
-        with pytest.raises(SentinelException):
+        with pytest.raises(_SentinelException):
             _ = next(items_recv_iter)
 
     def test_for_loop(self, items: list[int]) -> None:
@@ -621,7 +621,7 @@ class TestIqueue:
             (_step_context_manager, next),
         ],
     )
-    def test_raises_on_access_after_close(
+    def test_raise_on_access_after_close(
         self,
         close_action: Callable[[iqueue[Any]], Any],
         action: Callable[[iqueue[Any]], Any],

@@ -39,7 +39,7 @@ class SharedConnection:
         self.close()
 
     def pick_existing(self, ids: list[str]) -> list[str]:
-        def _pick_existing():
+        def _pick_existing() -> list[tuple[str]]:
             conn = self._ensure_conn()
             placeholders = ", ".join("?" * len(ids))
             return conn.execute(

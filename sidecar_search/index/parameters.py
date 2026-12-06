@@ -20,7 +20,7 @@ def save_params(
     dimensions: int | None,
     normalize: bool,
     optimal_params: list[IndexParameters] | None,
-):
+) -> None:
     params = Params(
         dimensions=dimensions, normalize=normalize, optimal_params=optimal_params
     )

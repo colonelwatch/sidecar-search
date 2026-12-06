@@ -67,6 +67,6 @@ class IndexFill(IndexMixin, BaseModel):
             copy(output.ondisk_path, ondisk_path)
 
 
-def _save_ids(path: Path, dataset: Dataset):
+def _save_ids(path: Path, dataset: Dataset) -> None:
     # only the id column is needed to run the index
     dataset.select_columns("id").to_parquet(path, BATCH_SIZE, compression="lz4")

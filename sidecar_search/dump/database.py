@@ -54,7 +54,7 @@ def dump_database(
     shard_size: int,
     row_group_size: int,
     enforce: Literal["bf16", "fp16"] | None = None,
-):
+) -> None:
     if not (source.suffix == ".sqlite" and dest.suffix == ""):
         raise ValueError("invalid source and dest types")
 

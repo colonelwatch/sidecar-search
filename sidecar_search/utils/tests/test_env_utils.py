@@ -45,6 +45,6 @@ class TestBoolFromStr:
     def test_cast(self, value: str, expected: bool) -> None:
         assert bool_from_str(value) is expected
 
-    def test_raises(self) -> None:
+    def test_raise_on_invalid_value(self) -> None:
         with pytest.raises(ValueError):
             _ = bool_from_str("var")

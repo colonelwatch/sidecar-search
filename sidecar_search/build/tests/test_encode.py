@@ -53,7 +53,7 @@ def golden_sample() -> tuple[list[str], npt.NDArray[np.float16]]:
     return documents, embeddings
 
 
-def assert_embeddings_close(
+def _assert_embeddings_close(
     embeddings: npt.ArrayLike, expect_embeddings: npt.ArrayLike
 ) -> None:
     # Deviation from expected can be as large as +/- 1e-3 due to batching logic
@@ -132,7 +132,7 @@ def test_get_model_raises_on_invalid_name(
     mock_sentence_transformer.assert_not_called()
 
 
-def make_mock_model(
+def _make_mock_model(
     *,
     preprocess_return_value: dict[str, torch.Tensor] | None = None,
     preprocess: Callable[[list[str]], dict[str, torch.Tensor]] | None = None,
@@ -162,7 +162,7 @@ def test_encode_faster() -> None:
     features = {"key": torch.arange(10).reshape(1, -1)}
     embeddings = {EMBEDDING_KEY: torch.arange(10).reshape(1, -1)}
 
-    mock_model = make_mock_model(
+    mock_model = _make_mock_model(
         preprocess_return_value=features, forward_return_value=embeddings
     )
 
@@ -185,14 +185,14 @@ def test_encode_faster_integration(
     expect_embeddings = expect_embeddings[:n_items]
     model = encoder_model_factory()
     embeddings = encode_faster(model, documents)
-    assert_embeddings_close(embeddings, expect_embeddings)
+    _assert_embeddings_close(embeddings, expect_embeddings)
 
 
-def make_echo_model(documents: list[str]) -> MagicMock:
+def _make_echo_model(documents: list[str]) -> MagicMock:
     # a model whose "embedding" is its input, so routing is checkable
     by_document = {doc: i for i, doc in enumerate(documents)}
 
-    return make_mock_model(
+    return _make_mock_model(
         preprocess=lambda sentences: {
             "features": torch.tensor([[by_document[s]] for s in sentences])
         },
@@ -200,14 +200,14 @@ def make_echo_model(documents: list[str]) -> MagicMock:
     )
 
 
-def make_echo_models(
+def _make_echo_models(
     documents: list[str],
 ) -> tuple[Callable[[], MagicMock], list[MagicMock]]:
     # a model factory for the encoder, and the models it hands out
     models: list[MagicMock] = []
 
     def provision() -> MagicMock:
-        mock_model = make_echo_model(documents)
+        mock_model = _make_echo_model(documents)
         models.append(mock_model)
         return mock_model
 
@@ -227,7 +227,7 @@ def mock_imap_multi_gpu(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 class TestPipelinedEncoder:
     def test_tasks_per_gpu_arg_passed(self, mock_imap_multi_gpu: MagicMock) -> None:
         tasks_per_gpu = 7
-        encoder = PipelinedEncoder(make_mock_model, tasks_per_gpu=tasks_per_gpu)
+        encoder = PipelinedEncoder(_make_mock_model, tasks_per_gpu=tasks_per_gpu)
         _ = list(encoder.encode(iter([[("id", "document")]])))
         mock_imap_multi_gpu.assert_called_once_with(
             ANY, ANY, tasks_per_gpu=tasks_per_gpu
@@ -238,7 +238,7 @@ class TestPipelinedEncoder:
     def test_one_scheduler_spans_the_stream(
         self, mock_imap_multi_gpu: MagicMock, batch_count: int, window_batches: int
     ) -> None:
-        encoder = PipelinedEncoder(make_mock_model, window_batches=window_batches)
+        encoder = PipelinedEncoder(_make_mock_model, window_batches=window_batches)
         batches = iter([[(f"id{i}", f"document{i}")] for i in range(batch_count)])
         _ = list(encoder.encode(batches))
 
@@ -252,7 +252,7 @@ class TestPipelinedEncoder:
 
     def test_encodes_a_window_by_length(self) -> None:
         documents = ["xxx0", "x1", "xxx2", "x3"]
-        provision, models = make_echo_models(documents)
+        provision, models = _make_echo_models(documents)
         encoder = PipelinedEncoder(provision, window_batches=2)
         batches = iter(
             [
@@ -281,7 +281,7 @@ class TestPipelinedEncoder:
         # one document per batch, so routing is all that is in play, and two
         # rounds of them, so no GPU gets away with just its first task
         documents = [f"doc{i}" for i in range(2 * n_gpus)]
-        provision, models = make_echo_models(documents)
+        provision, models = _make_echo_models(documents)
         encoder = PipelinedEncoder(provision, window_batches=1)
         batches = iter([[(f"id{i}", doc)] for i, doc in enumerate(documents)])
 
@@ -297,13 +297,13 @@ class TestPipelinedEncoder:
         assert routed == expected
 
     def test_empty_iterator(self) -> None:
-        encoder = PipelinedEncoder(make_mock_model)
+        encoder = PipelinedEncoder(_make_mock_model)
         batches = iter([])
         results = list(encoder.encode(batches))
         assert results == []
 
     def test_empty_batch(self) -> None:
-        encoder = PipelinedEncoder(make_mock_model)
+        encoder = PipelinedEncoder(_make_mock_model)
         batches = iter([[]])
         results = list(encoder.encode(batches))
         assert results == [[]]
@@ -311,7 +311,7 @@ class TestPipelinedEncoder:
     @pytest.mark.parametrize("window_batches", [0, -1])
     def test_raise_on_non_positive_window(self, window_batches: int) -> None:
         with pytest.raises(ValueError, match=re.escape("window_batches must be >= 1")):
-            _ = PipelinedEncoder(make_mock_model, window_batches=window_batches)
+            _ = PipelinedEncoder(_make_mock_model, window_batches=window_batches)
 
 
 @pytest.mark.integration
@@ -335,4 +335,4 @@ class TestPipelinedEncoderIntegration:
         batches: list[DocumentEmbeddingBatch] = benchmark(process)
         embeddings = torch.vstack([embd for _, embd in chain.from_iterable(batches)])
 
-        assert_embeddings_close(embeddings, expect_embeddings)
+        _assert_embeddings_close(embeddings, expect_embeddings)
