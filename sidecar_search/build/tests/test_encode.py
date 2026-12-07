@@ -17,7 +17,7 @@ from sentence_transformers import SentenceTransformer
 from sidecar_search.utils.gpu_utils import imap_multi_gpu
 
 from .. import encode
-from ..encode import DocumentEmbeddingBatch, PipelinedEncoder, encode_faster, get_model
+from ..encode import DocumentEmbeddingBatch, PipelinedEncoder, get_model
 
 EMBEDDING_KEY = "sentence_embedding"  # from SentenceTransformer `.encode`
 
@@ -134,58 +134,24 @@ def test_get_model_raises_on_invalid_name(
 
 def _make_mock_model(
     *,
-    preprocess_return_value: dict[str, torch.Tensor] | None = None,
-    preprocess: Callable[[list[str]], dict[str, torch.Tensor]] | None = None,
-    forward_return_value: dict[str, torch.Tensor] | None = None,
+    preprocess: Callable[[list[str]], dict[str, object]] | None = None,
     forward: Callable[[dict[str, torch.Tensor]], dict[str, torch.Tensor]] | None = None,
 ) -> MagicMock:
     mock_model = MagicMock(spec=SentenceTransformer)
 
     mock_model.device = "cpu"
     mock_model.to.return_value = mock_model
+    # nn.Module.eval() returns self, so the double must too or the chain in
+    # __init__ yields a fresh mock instead of the configured one
+    mock_model.eval.return_value = mock_model
 
-    if preprocess_return_value is not None:
-        mock_model.preprocess.return_value = preprocess_return_value
     if preprocess is not None:
         mock_model.preprocess.side_effect = preprocess
 
-    if forward_return_value is not None:
-        mock_model.forward.return_value = forward_return_value
     if forward is not None:
         mock_model.forward.side_effect = forward
 
     return mock_model
-
-
-def test_encode_faster() -> None:
-    sentences = ["sentence"]
-    features = {"key": torch.arange(10).reshape(1, -1)}
-    embeddings = {EMBEDDING_KEY: torch.arange(10).reshape(1, -1)}
-
-    mock_model = _make_mock_model(
-        preprocess_return_value=features, forward_return_value=embeddings
-    )
-
-    results = encode_faster(mock_model, sentences)
-
-    mock_model.preprocess.assert_called_once_with(sentences)
-    mock_model.forward.assert_called_once_with(features)
-    assert torch.equal(results, embeddings[EMBEDDING_KEY])
-
-
-@pytest.mark.integration
-@pytest.mark.timeout(30, func_only=True)
-def test_encode_faster_integration(
-    encoder_model_factory: Callable[[], SentenceTransformer],
-    golden_sample: tuple[list[str], npt.NDArray[np.float16]],
-) -> None:
-    n_items = 16
-    documents, expect_embeddings = golden_sample
-    documents = documents[:n_items]
-    expect_embeddings = expect_embeddings[:n_items]
-    model = encoder_model_factory()
-    embeddings = encode_faster(model, documents)
-    _assert_embeddings_close(embeddings, expect_embeddings)
 
 
 def _make_echo_model(documents: list[str]) -> MagicMock:
@@ -194,7 +160,9 @@ def _make_echo_model(documents: list[str]) -> MagicMock:
 
     return _make_mock_model(
         preprocess=lambda sentences: {
-            "features": torch.tensor([[by_document[s]] for s in sentences])
+            # a non-tensor entry, as v5.4's `preprocess` returns alongside them
+            "modality": "text",
+            "features": torch.tensor([[by_document[s]] for s in sentences]),
         },
         forward=lambda features: {EMBEDDING_KEY: features["features"]},
     )
@@ -244,11 +212,8 @@ class TestPipelinedEncoder:
 
         mock_imap_multi_gpu.assert_called_once()
         scheduled = mock_imap_multi_gpu.call_args.args[1]
-        window_count = batch_count // window_batches
-        remainder = batch_count % window_batches
-        assert [len(chunk) for chunk in scheduled] == (
-            [window_batches] * window_count + ([remainder] if remainder else [])
-        )
+        # one chunk per batch, and the whole stream goes through one scheduler
+        assert len(list(scheduled)) == batch_count
 
     def test_encodes_a_window_by_length(self) -> None:
         documents = ["xxx0", "x1", "xxx2", "x3"]
@@ -266,6 +231,8 @@ class TestPipelinedEncoder:
         )
 
         results = list(encoder.encode(batches))
+        # the planner tokenizes through the first device model, so its call
+        # order is the encode order
         chunks = [list(call.args[0]) for call in models[0].preprocess.call_args_list]
         actual = [[(id_, embd.tolist()) for id_, embd in batch] for batch in results]
 
@@ -287,14 +254,35 @@ class TestPipelinedEncoder:
 
         _ = list(encoder.encode(batches))
 
+        # every model holds a device, so routing shows up in each one's forward
+        # calls: the echo embedding is the document index
         routed = {
-            doc: mock_model.to.call_args.args[0]
+            documents[int(index)]: mock_model.to.call_args.args[0]
             for mock_model in models
-            for call in mock_model.preprocess.call_args_list
-            for doc in call.args[0]
+            for call in mock_model.forward.call_args_list
+            for index in call.args[0]["features"].flatten().tolist()
         }
         expected = {documents[i]: f"cuda:{i % n_gpus}" for i in range(len(documents))}
         assert routed == expected
+
+    def test_forwards_only_tensors(self) -> None:
+        # NOTE: since v5.4 `preprocess` returns non-tensor metadata entries too,
+        #       which cannot be moved to a device, so only tensors survive
+        documents = ["xxx0", "x1"]
+        provision, models = _make_echo_models(documents)
+        encoder = PipelinedEncoder(provision)
+        batches = iter([[(f"id{i}", doc)] for i, doc in enumerate(documents)])
+
+        _ = list(encoder.encode(batches))
+
+        forwarded = [
+            value
+            for mock_model in models
+            for call in mock_model.forward.call_args_list
+            for value in call.args[0].values()
+        ]
+        assert forwarded, "no chunk reached the device stage"
+        assert all(torch.is_tensor(value) for value in forwarded)
 
     def test_empty_iterator(self) -> None:
         encoder = PipelinedEncoder(_make_mock_model)

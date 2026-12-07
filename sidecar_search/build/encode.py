@@ -1,15 +1,31 @@
 __lazy_modules__ = ["sentence_transformers", "torch"]
 
 from collections.abc import Callable, Generator, Iterator, Sequence
-from itertools import accumulate, batched, chain, pairwise
+from itertools import accumulate, batched, pairwise
+from typing import TypedDict
 
 import torch
 from sentence_transformers import SentenceTransformer
 
-from sidecar_search.utils.gpu_utils import imap_multi_gpu
+from sidecar_search.utils.gpu_utils import imap_multi_gpu, iqueue
 
 DocumentIdBatch = Sequence[tuple[str, str]]
 DocumentEmbeddingBatch = Sequence[tuple[str, "torch.Tensor"]]
+
+
+class _Chunk(TypedDict):
+    ids: Sequence[str]  # the batch this chunk came from
+    span: range  # the window positions this batch occupies, in window order
+    positions: Sequence[int]  # those positions, in encode order
+    features: dict[str, torch.Tensor]  # tokenized, staged for the transfer
+
+
+class _Encoded(TypedDict):
+    ids: Sequence[str]
+    span: range
+    positions: Sequence[int]
+    embeddings: torch.Tensor  # pinned host memory, in encode order
+    ready: torch.cuda.Event  # the D2H is not complete until this fires
 
 
 def get_model(
@@ -27,27 +43,24 @@ def get_model(
     )
 
 
-# built from SentenceTransformer.encode but with non-blocking CPU-to-GPU transfers
-def encode_faster(
-    model: SentenceTransformer,
-    sentences: list[str],
-) -> torch.Tensor:
-    model.eval()
-
-    # Preprocess (which yields a dict) then do a non-blocking transfer
+def _tensor_features(
+    model: SentenceTransformer, sentences: list[str]
+) -> dict[str, torch.Tensor]:
     # NOTE: since v5.4 the dict may carry non-tensor metadata entries
-    #       (e.g. `modality: "text"`), so only tensors get moved
-    features = {
-        k: v.to(model.device, non_blocking=True)
+    #       (e.g. `modality: "text"`), so only tensors survive
+    return {
+        k: v
         for k, v in model.preprocess(sentences).items()
         if isinstance(v, torch.Tensor)
     }
 
-    with torch.no_grad():
-        out_features = model.forward(features)
-        embeddings = out_features["sentence_embedding"]
 
-    return embeddings.cpu()
+def _forward(
+    model: SentenceTransformer, features: dict[str, torch.Tensor]
+) -> torch.Tensor:
+    with torch.inference_mode():
+        out_features = model.forward(features)
+    return out_features["sentence_embedding"]
 
 
 class PipelinedEncoder:
@@ -60,7 +73,8 @@ class PipelinedEncoder:
         if window_batches < 1:
             raise ValueError("window_batches must be >= 1")
         self._models = [
-            model_factory().to(f"cuda:{i}") for i in range(torch.cuda.device_count())
+            model_factory().to(f"cuda:{i}").eval()
+            for i in range(torch.cuda.device_count())
         ]
         self._tasks_per_gpu = tasks_per_gpu
         self._window_batches = window_batches
@@ -68,18 +82,53 @@ class PipelinedEncoder:
     def encode(
         self, batches: Iterator[DocumentIdBatch]
     ) -> Generator[DocumentEmbeddingBatch, None, None]:
-        # windows come back as batches, so flatten them back out
-        encoded = imap_multi_gpu(
-            self._encode_window,
-            batched(batches, self._window_batches),
-            tasks_per_gpu=self._tasks_per_gpu,
+        # chunks, so the device stage starts after one chunk instead of a window;
+        # two windows' worth queued, so the planner stays ahead of the device stage
+        plans = iqueue(
+            self._iter_chunks(batches),
+            maxsize=2 * self._window_batches,
         )
-        yield from chain.from_iterable(encoded)
+        encoded = imap_multi_gpu(
+            self._encode_chunk, plans, tasks_per_gpu=self._tasks_per_gpu
+        )
+        # a batch's documents can come from any chunk of its window, so the
+        # window is only complete once all of its chunks are back
+        window: list[_Encoded] = []
+        for pending in encoded:
+            # the D2H was launched but not waited on; settle it before reading
+            pending["ready"].synchronize()
+            window.append(pending)
+            if len(window) == self._window_batches:
+                yield from self._assemble(window)
+                window = []
+        if window:
+            yield from self._assemble(window)
 
-    def _encode_window(
-        self, device: torch.device, window: Sequence[DocumentIdBatch]
-    ) -> list[DocumentEmbeddingBatch]:
-        model = self._models[device.index]
+    def _assemble(self, window: Sequence[_Encoded]) -> list[DocumentEmbeddingBatch]:
+        embeddings: dict[int, torch.Tensor] = {}
+        for chunk in window:
+            for pos, embedding in zip(
+                chunk["positions"], chunk["embeddings"], strict=True
+            ):
+                embeddings[pos] = embedding
+        return [
+            list(
+                zip(
+                    chunk["ids"],
+                    (embeddings[pos] for pos in chunk["span"]),
+                    strict=True,
+                )
+            )
+            for chunk in window
+        ]
+
+    def _iter_chunks(
+        self, batches: Iterator[DocumentIdBatch]
+    ) -> Generator[_Chunk, None, None]:
+        for window in batched(batches, self._window_batches):
+            yield from self._make_plan(window)
+
+    def _make_plan(self, window: Sequence[DocumentIdBatch]) -> Generator[_Chunk]:
         ids: list[str] = []
         documents: list[str] = []
         lengths: list[int] = []  # documents per batch, batches may be short
@@ -92,22 +141,57 @@ class PipelinedEncoder:
         by_length = sorted(range(len(documents)), key=lambda i: len(documents[i]))
 
         # NOTE: one chunk per batch, sized by that batch, which may be short
+        # NOTE: tokenizing goes through the first device model, because
+        #       `preprocess` reads only the tokenizer and never the weights, so a
+        #       host-only copy would be dead memory
         bounds = list(accumulate(lengths, initial=0))
-        embeddings: dict[int, torch.Tensor] = {}
         for start, stop in pairwise(bounds):
-            chunk = by_length[start:stop]
-            for pos, embedding in zip(
-                chunk, encode_faster(model, [documents[i] for i in chunk]), strict=True
-            ):
-                embeddings[pos] = embedding
+            positions = by_length[start:stop]
+            yield {
+                "ids": ids[start:stop],
+                "span": range(start, stop),
+                "positions": positions,
+                "features": {
+                    k: v.pin_memory()
+                    for k, v in _tensor_features(
+                        self._models[0], [documents[i] for i in positions]
+                    ).items()
+                },
+            }
 
-        return [
-            list(
-                zip(
-                    ids[start:stop],
-                    (embeddings[pos] for pos in range(start, stop)),
-                    strict=True,
-                )
-            )
-            for start, stop in pairwise(bounds)
-        ]
+    def _encode_chunk(self, device: torch.device, chunk: _Chunk) -> _Encoded:
+        model = self._models[device.index]
+        # NOTE: `Event.record` signals on the current device, so a worker left on
+        #       cuda:0 would fire an event for a cuda:1 copy nobody waits on
+        torch.cuda.set_device(device)
+        features = {
+            k: v.to(model.device, non_blocking=True)
+            for k, v in chunk["features"].items()
+        }
+        if not features:
+            # NOTE: preprocess returns {} for no input, so there is no kernel to
+            #       launch and nothing to copy back
+            ready = torch.cuda.Event()
+            ready.record()
+            return {
+                "ids": chunk["ids"],
+                "span": chunk["span"],
+                "positions": chunk["positions"],
+                "embeddings": torch.empty(0, 0),
+                "ready": ready,
+            }
+
+        out = _forward(model, features)
+        # NOTE: pinned destination so the copy is genuinely async; a pageable
+        #       one makes non_blocking a no-op and drains the stream
+        host = torch.empty_like(out, device="cpu", pin_memory=True)
+        host.copy_(out, non_blocking=True)
+        ready = torch.cuda.Event()
+        ready.record()
+        return {
+            "ids": chunk["ids"],
+            "span": chunk["span"],
+            "positions": chunk["positions"],
+            "embeddings": host,
+            "ready": ready,
+        }
