@@ -48,6 +48,9 @@ class Build(CommonMixin, BaseModel):
             "for reduced encode overhead/bottlenecking"
         ),
     )
+    no_compile: bool = Field(
+        False, description="disable compiling the model for inference"
+    )
     filter_tasks: int = Field(
         5, description="number of DB filter and number of DB insert tasks"
     )
@@ -71,6 +74,7 @@ class Build(CommonMixin, BaseModel):
             batches = PipelinedEncoder(
                 lambda: get_model(MODEL, BF16, TRUST_REMOTE_CODE),
                 tasks_per_gpu=self.tasks,
+                compile_model=not self.no_compile,
             ).encode(batches)
             batches = iqueue(batches)
 

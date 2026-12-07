@@ -59,7 +59,9 @@ def _forward(
     model: SentenceTransformer, features: dict[str, torch.Tensor]
 ) -> torch.Tensor:
     with torch.inference_mode():
-        out_features = model.forward(features)
+        # NOTE: __call__, not .forward: Module.compile patches _call_impl, so a
+        #       direct .forward call would silently skip the compiled graph
+        out_features = model(features)
     return out_features["sentence_embedding"]
 
 
@@ -69,6 +71,7 @@ class PipelinedEncoder:
         model_factory: Callable[[], SentenceTransformer],
         tasks_per_gpu: int = 1,
         window_batches: int = 4,
+        compile_model: bool = True,
     ) -> None:
         if window_batches < 1:
             raise ValueError("window_batches must be >= 1")
@@ -76,6 +79,11 @@ class PipelinedEncoder:
             model_factory().to(f"cuda:{i}").eval()
             for i in range(torch.cuda.device_count())
         ]
+        if compile_model:
+            # NOTE: dynamic=True, because a chunk pads out to its longest
+            #       document and the model recompiles per length otherwise
+            for model in self._models:
+                model.compile(dynamic=True)
         self._tasks_per_gpu = tasks_per_gpu
         self._window_batches = window_batches
 

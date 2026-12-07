@@ -149,7 +149,10 @@ def _make_mock_model(
         mock_model.preprocess.side_effect = preprocess
 
     if forward is not None:
-        mock_model.forward.side_effect = forward
+        # NOTE: only __call__ is wired: `Module.compile` patches `_call_impl`,
+        #       so wiring `.forward` too would let a revert to that call pass
+        #       while silently skipping the compiled graph
+        mock_model.side_effect = forward
 
     return mock_model
 
@@ -254,12 +257,12 @@ class TestPipelinedEncoder:
 
         _ = list(encoder.encode(batches))
 
-        # every model holds a device, so routing shows up in each one's forward
-        # calls: the echo embedding is the document index
+        # every model holds a device, so routing shows up in each one's calls:
+        # the echo embedding is the document index
         routed = {
             documents[int(index)]: mock_model.to.call_args.args[0]
             for mock_model in models
-            for call in mock_model.forward.call_args_list
+            for call in mock_model.call_args_list
             for index in call.args[0]["features"].flatten().tolist()
         }
         expected = {documents[i]: f"cuda:{i % n_gpus}" for i in range(len(documents))}
@@ -278,7 +281,7 @@ class TestPipelinedEncoder:
         forwarded = [
             value
             for mock_model in models
-            for call in mock_model.forward.call_args_list
+            for call in mock_model.call_args_list
             for value in call.args[0].values()
         ]
         assert forwarded, "no chunk reached the device stage"
@@ -301,19 +304,47 @@ class TestPipelinedEncoder:
         with pytest.raises(ValueError, match=re.escape("window_batches must be >= 1")):
             _ = PipelinedEncoder(_make_mock_model, window_batches=window_batches)
 
+    @pytest.mark.parametrize("compile_model", [True, False])
+    def test_compiles_each_device_model(self, compile_model: bool) -> None:
+        models: list[MagicMock] = []
+
+        def provision() -> MagicMock:
+            mock_model = _make_mock_model()
+            models.append(mock_model)
+            return mock_model
+
+        _ = PipelinedEncoder(provision, compile_model=compile_model)
+
+        assert len(models) == torch.cuda.device_count()
+        for mock_model in models:
+            if compile_model:
+                # dynamic=True keeps one graph across the varying padded lengths
+                mock_model.compile.assert_called_once_with(dynamic=True)
+            else:
+                mock_model.compile.assert_not_called()
+
 
 @pytest.mark.integration
-@pytest.mark.timeout(30, func_only=True)
 class TestPipelinedEncoderIntegration:
+    @pytest.mark.parametrize(
+        "compile_model",
+        [
+            # NOTE: the compiled path pays Dynamo tracing on its first call, so
+            #       it gets a wider budget than the eager one
+            pytest.param(True, marks=pytest.mark.timeout(180, func_only=True)),
+            pytest.param(False, marks=pytest.mark.timeout(30, func_only=True)),
+        ],
+    )
     def test_bulk_encode(
         self,
+        compile_model: bool,
         encoder_model_factory: Callable[[], SentenceTransformer],
         golden_sample: tuple[list[str], npt.NDArray[np.float16]],
         benchmark: BenchmarkFixture,
     ) -> None:
         documents, expect_embeddings = golden_sample
 
-        encoder = PipelinedEncoder(encoder_model_factory)
+        encoder = PipelinedEncoder(encoder_model_factory, compile_model=compile_model)
 
         def process() -> list[DocumentEmbeddingBatch]:
             batches_iter = batched(zip(repeat("foo"), iter(documents)), 128)
