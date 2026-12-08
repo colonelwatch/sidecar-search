@@ -1,7 +1,9 @@
 __lazy_modules__ = ["sentence_transformers", "torch"]
 
 from collections.abc import Callable, Generator, Iterator, Sequence
+from contextlib import nullcontext
 from itertools import accumulate, batched, pairwise
+from threading import Event, Lock
 from typing import TypedDict
 
 import torch
@@ -87,6 +89,15 @@ class PipelinedEncoder:
             #       document and the model recompiles per length otherwise
             for model in self._models:
                 model.compile(dynamic=True)
+
+        # NOTE: Inductor's Triton autotuner is not thread-safe, so serialize
+        #       each device's lazy first compiled forward
+        self._compiled = [Event() for _ in self._models]
+        if not compile_model:
+            for event in self._compiled:
+                event.set()
+        self._compile_lock = Lock()
+
         self._window_batches = window_batches
 
     def encode(
@@ -200,7 +211,11 @@ class PipelinedEncoder:
                 "ready": ready,
             }
 
-        out = _forward(model, features)
+        compiled = self._compiled[device.index]
+        with nullcontext() if compiled.is_set() else self._compile_lock:
+            out = _forward(model, features)
+            compiled.set()
+
         # NOTE: pinned destination so the copy is genuinely async; a pageable
         #       one makes non_blocking a no-op and drains the stream
         host = torch.empty_like(out, device="cpu", pin_memory=True)

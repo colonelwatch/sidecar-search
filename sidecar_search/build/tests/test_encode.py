@@ -5,6 +5,8 @@ import re
 from collections.abc import Callable
 from itertools import batched, chain, repeat
 from pathlib import Path
+from threading import Barrier, Event, Lock
+from types import TracebackType
 from unittest.mock import MagicMock, create_autospec
 
 import numpy as np
@@ -194,6 +196,35 @@ def mock_imap_multi_gpu(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return mock_imap
 
 
+class _ContentionLock:
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._on_contend: Callable[[], None] = lambda: None
+
+    def set_on_contend(self, callback: Callable[[], None]) -> None:
+        self._on_contend = callback
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            self._on_contend()
+            self._lock.acquire()
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self._lock.release()
+
+
+@pytest.fixture
+def compile_lock(monkeypatch: pytest.MonkeyPatch) -> _ContentionLock:
+    lock = _ContentionLock()
+    monkeypatch.setattr(encode, "Lock", lambda: lock)
+    return lock
+
+
 @pytest.mark.usefixtures("mock_gpu_env")
 class TestPipelinedEncoder:
     @pytest.mark.parametrize("batch_count", [6, 7])
@@ -314,6 +345,118 @@ class TestPipelinedEncoder:
                 mock_model.compile.assert_called_once_with(dynamic=True)
             else:
                 mock_model.compile.assert_not_called()
+
+    def test_serializes_first_forward_when_compiled(
+        self, compile_lock: _ContentionLock
+    ) -> None:
+        n_gpus = torch.cuda.device_count()
+
+        count_lock = Lock()
+        in_flight = 0
+        max_in_flight = 0
+        gate = Event()
+        contended = Event()
+
+        def on_contend() -> None:
+            contended.set()
+            gate.set()
+
+        compile_lock.set_on_contend(on_contend)
+
+        def provision() -> MagicMock:
+            def forward(
+                features: dict[str, torch.Tensor],
+            ) -> dict[str, torch.Tensor]:
+                nonlocal in_flight, max_in_flight
+
+                with count_lock:
+                    in_flight += 1
+                    max_in_flight = max(max_in_flight, in_flight)
+                    if in_flight > 1:
+                        gate.set()
+
+                try:
+                    gate.wait()
+                finally:
+                    with count_lock:
+                        in_flight -= 1
+
+                return {EMBEDDING_KEY: features["features"]}
+
+            return _make_mock_model(
+                preprocess=lambda sentences: {
+                    "features": torch.zeros((len(sentences), 1))
+                },
+                forward=forward,
+            )
+
+        documents = [f"doc{i}" for i in range(n_gpus)]
+        batches = [[(f"id{i}", doc)] for i, doc in enumerate(documents)]
+
+        encoder = PipelinedEncoder(provision, window_batches=1, compile_model=True)
+        _ = list(encoder.encode(iter(batches)))
+
+        assert contended.is_set()
+        assert max_in_flight == 1
+
+    def test_parallel_after_first_forward_when_compiled(
+        self, compile_lock: _ContentionLock
+    ) -> None:
+        n_gpus = torch.cuda.device_count()
+
+        barrier: Barrier | None = None
+
+        def provision() -> MagicMock:
+            def forward(
+                features: dict[str, torch.Tensor],
+            ) -> dict[str, torch.Tensor]:
+                if barrier is not None:
+                    barrier.wait()
+                return {EMBEDDING_KEY: features["features"]}
+
+            return _make_mock_model(
+                preprocess=lambda sentences: {
+                    "features": torch.zeros((len(sentences), 1))
+                },
+                forward=forward,
+            )
+
+        documents = [f"doc{i}" for i in range(n_gpus)]
+        batches = [[(f"id{i}", doc)] for i, doc in enumerate(documents)]
+
+        encoder = PipelinedEncoder(provision, window_batches=1, compile_model=True)
+        _ = list(encoder.encode(iter(batches)))
+        barrier = Barrier(n_gpus)
+        compile_lock.set_on_contend(barrier.abort)
+        _ = list(encoder.encode(iter(batches)))
+
+    def test_parallel_first_forward_when_not_compiled(
+        self, compile_lock: _ContentionLock
+    ) -> None:
+        n_gpus = torch.cuda.device_count()
+
+        barrier = Barrier(n_gpus)
+        compile_lock.set_on_contend(barrier.abort)
+
+        def provision() -> MagicMock:
+            def forward(
+                features: dict[str, torch.Tensor],
+            ) -> dict[str, torch.Tensor]:
+                barrier.wait()
+                return {EMBEDDING_KEY: features["features"]}
+
+            return _make_mock_model(
+                preprocess=lambda sentences: {
+                    "features": torch.zeros((len(sentences), 1))
+                },
+                forward=forward,
+            )
+
+        documents = [f"doc{i}" for i in range(n_gpus)]
+        batches = [[(f"id{i}", doc)] for i, doc in enumerate(documents)]
+
+        encoder = PipelinedEncoder(provision, window_batches=1, compile_model=False)
+        _ = list(encoder.encode(iter(batches)))
 
 
 @pytest.mark.integration
