@@ -7,7 +7,7 @@ from typing import TypedDict
 import torch
 from sentence_transformers import SentenceTransformer
 
-from sidecar_search.utils.gpu_utils import imap_multi_gpu, iqueue
+from sidecar_search.utils.gpu_utils import imap, imap_multi_gpu, iqueue
 
 DocumentIdBatch = Sequence[tuple[str, str]]
 DocumentEmbeddingBatch = Sequence[tuple[str, "torch.Tensor"]]
@@ -17,7 +17,11 @@ class _Chunk(TypedDict):
     ids: Sequence[str]  # the batch this chunk came from
     span: range  # the window positions this batch occupies, in window order
     positions: Sequence[int]  # those positions, in encode order
-    features: dict[str, torch.Tensor]  # tokenized, staged for the transfer
+    features: dict[str, torch.Tensor]  # tokenized, pinned for the transfer
+
+
+class _Staged(_Chunk):
+    device: torch.device  # the device `features` was copied to
 
 
 class _Encoded(TypedDict):
@@ -69,7 +73,6 @@ class PipelinedEncoder:
     def __init__(
         self,
         model_factory: Callable[[], SentenceTransformer],
-        tasks_per_gpu: int = 1,
         window_batches: int = 4,
         compile_model: bool = True,
     ) -> None:
@@ -84,7 +87,6 @@ class PipelinedEncoder:
             #       document and the model recompiles per length otherwise
             for model in self._models:
                 model.compile(dynamic=True)
-        self._tasks_per_gpu = tasks_per_gpu
         self._window_batches = window_batches
 
     def encode(
@@ -96,9 +98,10 @@ class PipelinedEncoder:
             self._iter_chunks(batches),
             maxsize=2 * self._window_batches,
         )
-        encoded = imap_multi_gpu(
-            self._encode_chunk, plans, tasks_per_gpu=self._tasks_per_gpu
-        )
+        # the H2D is a stage of its own, in preparation for overlapping the
+        # transfer with the compute explicitly
+        staged = imap_multi_gpu(self._stage_chunk, plans)
+        encoded = imap(self._encode_chunk, staged, n_workers=len(self._models))
         # a batch's documents can come from any chunk of its window, so the
         # window is only complete once all of its chunks are back
         window: list[_Encoded] = []
@@ -167,15 +170,22 @@ class PipelinedEncoder:
                 },
             }
 
-    def _encode_chunk(self, device: torch.device, chunk: _Chunk) -> _Encoded:
+    def _stage_chunk(self, device: torch.device, chunk: _Chunk) -> _Staged:
+        return {
+            **chunk,
+            "device": device,
+            "features": {
+                k: v.to(device, non_blocking=True) for k, v in chunk["features"].items()
+            },
+        }
+
+    def _encode_chunk(self, chunk: _Staged) -> _Encoded:
+        device = chunk["device"]
         model = self._models[device.index]
         # NOTE: `Event.record` signals on the current device, so a worker left on
         #       cuda:0 would fire an event for a cuda:1 copy nobody waits on
         torch.cuda.set_device(device)
-        features = {
-            k: v.to(model.device, non_blocking=True)
-            for k, v in chunk["features"].items()
-        }
+        features = chunk["features"]
         if not features:
             # NOTE: preprocess returns {} for no input, so there is no kernel to
             #       launch and nothing to copy back

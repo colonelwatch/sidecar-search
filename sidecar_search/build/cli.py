@@ -35,11 +35,6 @@ class Build(CommonMixin, BaseModel):
             "(initialized by `sidecar-search init`)"
         )
     )
-    tasks: int = Field(
-        2,
-        validation_alias=AliasChoices("t", "tasks"),
-        description="number of concurrent encode tasks per gpu",
-    )
     batch_size: int = Field(
         256,
         validation_alias=AliasChoices("b", "batch-size"),
@@ -73,13 +68,11 @@ class Build(CommonMixin, BaseModel):
 
             batches = PipelinedEncoder(
                 lambda: get_model(MODEL, BF16, TRUST_REMOTE_CODE),
-                tasks_per_gpu=self.tasks,
                 compile_model=not self.no_compile,
             ).encode(batches)
             batches = iqueue(batches)
 
-            insert_tasks = torch.cuda.device_count() * self.tasks
-            insert_as_completed(batches, conn, n_tasks=insert_tasks)
+            insert_as_completed(batches, conn, n_tasks=torch.cuda.device_count())
 
 
 def _rebatch[T](

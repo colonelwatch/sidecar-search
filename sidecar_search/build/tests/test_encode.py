@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from itertools import batched, chain, repeat
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, create_autospec
+from unittest.mock import MagicMock, create_autospec
 
 import numpy as np
 import numpy.typing as npt
@@ -196,14 +196,6 @@ def mock_imap_multi_gpu(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 @pytest.mark.usefixtures("mock_gpu_env")
 class TestPipelinedEncoder:
-    def test_tasks_per_gpu_arg_passed(self, mock_imap_multi_gpu: MagicMock) -> None:
-        tasks_per_gpu = 7
-        encoder = PipelinedEncoder(_make_mock_model, tasks_per_gpu=tasks_per_gpu)
-        _ = list(encoder.encode(iter([[("id", "document")]])))
-        mock_imap_multi_gpu.assert_called_once_with(
-            ANY, ANY, tasks_per_gpu=tasks_per_gpu
-        )
-
     @pytest.mark.parametrize("batch_count", [6, 7])
     @pytest.mark.parametrize("window_batches", [3, 4])
     def test_one_scheduler_spans_the_stream(
