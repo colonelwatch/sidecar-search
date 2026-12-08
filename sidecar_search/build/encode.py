@@ -101,7 +101,8 @@ class PipelinedEncoder:
         # the H2D is a stage of its own, in preparation for overlapping the
         # transfer with the compute explicitly
         staged = imap_multi_gpu(self._stage_chunk, plans)
-        encoded = imap(self._encode_chunk, staged, n_workers=len(self._models))
+        # wrapped: `synchronize` below blocks the thread that feeds this stage
+        encoded = iqueue(imap(self._encode_chunk, staged, n_workers=len(self._models)))
         # a batch's documents can come from any chunk of its window, so the
         # window is only complete once all of its chunks are back
         window: list[_Encoded] = []
