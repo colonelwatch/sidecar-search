@@ -46,9 +46,7 @@ class Build(CommonMixin, BaseModel):
     no_compile: bool = Field(
         False, description="disable compiling the model for inference"
     )
-    filter_tasks: int = Field(
-        5, description="number of DB filter and number of DB insert tasks"
-    )
+    filter_tasks: int = Field(5, description="number of DB filter tasks")
     filter_batch_size: int = Field(
         1024, description="size of filter and insert batches"
     )
