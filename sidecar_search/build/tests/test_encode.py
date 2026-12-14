@@ -197,16 +197,28 @@ def mock_imap_multi_gpu(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 
 class _ContentionLock:
+    # a lock that holds each holder until another thread contends, so a run
+    # that uses it records a real contention; needs at least two users
+
     def __init__(self) -> None:
         self._lock = Lock()
         self._on_contend: Callable[[], None] = lambda: None
+        self._gate = Event()
+        self.contended = Event()
 
     def set_on_contend(self, callback: Callable[[], None]) -> None:
         self._on_contend = callback
 
+    def reset(self) -> None:
+        # between runs no holder exists, so swapping the gate is safe
+        self.contended.clear()
+        self._gate = Event()
+
     def __enter__(self) -> None:
         if not self._lock.acquire(blocking=False):
+            self.contended.set()
             self._on_contend()
+            self._gate.set()
             self._lock.acquire()
 
     def __exit__(
@@ -215,6 +227,7 @@ class _ContentionLock:
         exc: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
+        self._gate.wait()
         self._lock.release()
 
 
@@ -354,14 +367,6 @@ class TestPipelinedEncoder:
         count_lock = Lock()
         in_flight = 0
         max_in_flight = 0
-        gate = Event()
-        contended = Event()
-
-        def on_contend() -> None:
-            contended.set()
-            gate.set()
-
-        compile_lock.set_on_contend(on_contend)
 
         def provision() -> MagicMock:
             def forward(
@@ -372,16 +377,12 @@ class TestPipelinedEncoder:
                 with count_lock:
                     in_flight += 1
                     max_in_flight = max(max_in_flight, in_flight)
-                    if in_flight > 1:
-                        gate.set()
 
                 try:
-                    gate.wait()
+                    return {EMBEDDING_KEY: features["features"]}
                 finally:
                     with count_lock:
                         in_flight -= 1
-
-                return {EMBEDDING_KEY: features["features"]}
 
             return _make_mock_model(
                 preprocess=lambda sentences: {
@@ -396,7 +397,7 @@ class TestPipelinedEncoder:
         encoder = PipelinedEncoder(provision, window_batches=1, compile_model=True)
         _ = list(encoder.encode(iter(batches)))
 
-        assert contended.is_set()
+        assert compile_lock.contended.is_set()
         assert max_in_flight == 1
 
     def test_parallel_after_first_forward_when_compiled(
@@ -404,14 +405,10 @@ class TestPipelinedEncoder:
     ) -> None:
         n_gpus = torch.cuda.device_count()
 
-        barrier: Barrier | None = None
-
         def provision() -> MagicMock:
             def forward(
                 features: dict[str, torch.Tensor],
             ) -> dict[str, torch.Tensor]:
-                if barrier is not None:
-                    barrier.wait()
                 return {EMBEDDING_KEY: features["features"]}
 
             return _make_mock_model(
@@ -426,9 +423,14 @@ class TestPipelinedEncoder:
 
         encoder = PipelinedEncoder(provision, window_batches=1, compile_model=True)
         _ = list(encoder.encode(iter(batches)))
-        barrier = Barrier(n_gpus)
-        compile_lock.set_on_contend(barrier.abort)
+
+        # the first run must contend, or the second's clean pass proves nothing
+        assert compile_lock.contended.is_set()
+
+        compile_lock.reset()
         _ = list(encoder.encode(iter(batches)))
+
+        assert not compile_lock.contended.is_set()
 
     def test_parallel_first_forward_when_not_compiled(
         self, compile_lock: _ContentionLock
