@@ -142,9 +142,10 @@ def _make_mock_model(
     mock_model = MagicMock(spec=SentenceTransformer)
 
     mock_model.device = "cpu"
+
+    # nn.Module.to and .eval return self, so the double must too or the
+    # chain in __init__ yields a fresh mock instead of the configured one
     mock_model.to.return_value = mock_model
-    # nn.Module.eval() returns self, so the double must too or the chain in
-    # __init__ yields a fresh mock instead of the configured one
     mock_model.eval.return_value = mock_model
 
     if preprocess is not None:
@@ -250,8 +251,9 @@ class TestPipelinedEncoder:
         _ = list(encoder.encode(batches))
 
         mock_imap_multi_gpu.assert_called_once()
-        scheduled = mock_imap_multi_gpu.call_args.args[1]
+
         # one chunk per batch, and the whole stream goes through one scheduler
+        scheduled = mock_imap_multi_gpu.call_args.args[1]
         assert len(list(scheduled)) == batch_count
 
     def test_encodes_a_window_by_length(self) -> None:
@@ -270,6 +272,7 @@ class TestPipelinedEncoder:
         )
 
         results = list(encoder.encode(batches))
+
         # the planner tokenizes through the first device model, so its call
         # order is the encode order
         chunks = [list(call.args[0]) for call in models[0].preprocess.call_args_list]

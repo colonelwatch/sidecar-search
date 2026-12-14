@@ -109,16 +109,15 @@ class PipelinedEncoder:
             self._iter_chunks(batches),
             maxsize=2 * self._window_batches,
         )
-        # the H2D is a stage of its own, in preparation for overlapping the
-        # transfer with the compute explicitly
         staged = imap_multi_gpu(self._stage_chunk, plans)
-        # wrapped: `synchronize` below blocks the thread that feeds this stage
         encoded = iqueue(imap(self._encode_chunk, staged, n_workers=len(self._models)))
+
         # a batch's documents can come from any chunk of its window, so the
         # window is only complete once all of its chunks are back
         window: list[_Encoded] = []
         for pending in encoded:
-            # the D2H was launched but not waited on; settle it before reading
+            # settle the launched D2H before reading; it blocks the thread
+            # feeding the encode stage, which is why `encoded` is queue-wrapped
             pending["ready"].synchronize()
             window.append(pending)
             if len(window) == self._window_batches:
@@ -182,6 +181,8 @@ class PipelinedEncoder:
                 },
             }
 
+    # the H2D is a stage of its own, in preparation for overlapping the
+    # transfer with the compute explicitly
     def _stage_chunk(self, device: torch.device, chunk: _Chunk) -> _Staged:
         return {
             **chunk,
@@ -193,10 +194,11 @@ class PipelinedEncoder:
 
     def _encode_chunk(self, chunk: _Staged) -> _Encoded:
         device = chunk["device"]
-        model = self._models[device.index]
+
         # NOTE: `Event.record` signals on the current device, so a worker left on
         #       cuda:0 would fire an event for a cuda:1 copy nobody waits on
         torch.cuda.set_device(device)
+        model = self._models[device.index]
         features = chunk["features"]
         if not features:
             # NOTE: preprocess returns {} for no input, so there is no kernel to
