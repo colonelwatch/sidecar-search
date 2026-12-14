@@ -19,19 +19,19 @@ class _Chunk(TypedDict):
     ids: Sequence[str]  # the batch this chunk came from
     span: range  # the window positions this batch occupies, in window order
     positions: Sequence[int]  # those positions, in encode order
-    features: dict[str, torch.Tensor]  # tokenized, pinned for the transfer
+    features: "dict[str, torch.Tensor]"  # tokenized, pinned for the transfer
 
 
 class _Staged(_Chunk):
-    device: torch.device  # the device `features` was copied to
+    device: "torch.device"  # the device `features` was copied to
 
 
 class _Encoded(TypedDict):
     ids: Sequence[str]
     span: range
     positions: Sequence[int]
-    embeddings: torch.Tensor  # pinned host memory, in encode order
-    ready: torch.cuda.Event  # the D2H is not complete until this fires
+    embeddings: "torch.Tensor"  # pinned host memory, in encode order
+    ready: "torch.cuda.Event"  # the D2H is not complete until this fires
 
 
 def get_model(
