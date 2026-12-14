@@ -90,8 +90,8 @@ class PipelinedEncoder:
             for model in self._models:
                 model.compile(dynamic=True)
 
-        # NOTE: Inductor's Triton autotuner is not thread-safe, so serialize
-        #       each device's lazy first compiled forward
+        # NOTE: Inductor's Triton autotuner is not thread-safe, so one lock
+        #       serializes the lazy first compiled forward on every device
         self._compiled = [Event() for _ in self._models]
         if not compile_model:
             for event in self._compiled:
