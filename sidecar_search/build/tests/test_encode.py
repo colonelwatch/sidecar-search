@@ -101,6 +101,7 @@ def test_get_model_parses_revision(
 
     mock_sentence_transformer.assert_called_once_with(
         model_id,
+        device="cpu",
         trust_remote_code=trust_remote_code,
         revision=revision,
         model_kwargs={"dtype": torch.float16},
@@ -119,6 +120,7 @@ def test_get_model_bf16_dtype(
     expected_dtype = torch.bfloat16 if bf16 else torch.float16
     mock_sentence_transformer.assert_called_once_with(
         model_name,
+        device="cpu",
         trust_remote_code=trust_remote_code,
         revision=None,
         model_kwargs={"dtype": expected_dtype},

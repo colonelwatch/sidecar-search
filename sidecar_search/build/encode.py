@@ -41,8 +41,11 @@ def get_model(
     model_id, sep, revision = model_name.partition("@")
     if not model_id or (sep and (not revision or "@" in revision)):
         raise ValueError(f'invalid model name "{model_name}"')
+    # NOTE: `device="cpu"` because callers move each model to its own device;
+    #       the default would load every model onto cuda:0 first
     return SentenceTransformer(
         model_id,
+        device="cpu",
         trust_remote_code=trust_remote_code,
         revision=revision or None,
         model_kwargs={"dtype": torch.bfloat16 if bf16 else torch.float16},
