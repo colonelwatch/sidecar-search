@@ -197,36 +197,26 @@ class PipelinedEncoder:
 
     def _encode_chunk(self, chunk: _Staged) -> _Encoded:
         device = chunk["device"]
+        with torch.cuda.device(device):
+            # NOTE: `Event.record` signals on current device, so a worker on
+            #       cuda:0 would fire an event for a cuda:1 copy nobody waits on
+            model = self._models[device.index]
+            features = chunk["features"]
+            if not features:
+                host = torch.empty(0, 0)  # nothing to do
+            else:
+                compiled = self._compiled[device.index]
+                with nullcontext() if compiled.is_set() else self._compile_lock:
+                    out = _forward(model, features)
+                    compiled.set()
 
-        # NOTE: `Event.record` signals on the current device, so a worker left on
-        #       cuda:0 would fire an event for a cuda:1 copy nobody waits on
-        torch.cuda.set_device(device)
-        model = self._models[device.index]
-        features = chunk["features"]
-        if not features:
-            # NOTE: preprocess returns {} for no input, so there is no kernel to
-            #       launch and nothing to copy back
+                # copy with pinned destination so the it is genuinely async
+                host = torch.empty_like(out, device="cpu", pin_memory=True)
+                host.copy_(out, non_blocking=True)
+
             ready = torch.cuda.Event()
             ready.record()
-            return {
-                "ids": chunk["ids"],
-                "span": chunk["span"],
-                "positions": chunk["positions"],
-                "embeddings": torch.empty(0, 0),
-                "ready": ready,
-            }
 
-        compiled = self._compiled[device.index]
-        with nullcontext() if compiled.is_set() else self._compile_lock:
-            out = _forward(model, features)
-            compiled.set()
-
-        # NOTE: pinned destination so the copy is genuinely async; a pageable
-        #       one makes non_blocking a no-op and drains the stream
-        host = torch.empty_like(out, device="cpu", pin_memory=True)
-        host.copy_(out, non_blocking=True)
-        ready = torch.cuda.Event()
-        ready.record()
         return {
             "ids": chunk["ids"],
             "span": chunk["span"],

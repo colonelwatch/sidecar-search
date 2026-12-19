@@ -1,5 +1,7 @@
 __lazy_modules__ = ["torch", "torch.cuda"]
 
+from contextlib import nullcontext
+
 import pytest
 import torch
 import torch.cuda
@@ -45,7 +47,7 @@ def mock_gpu_env(monkeypatch: pytest.MonkeyPatch) -> None:
     #       the calls; a transfer deleted outright passes today
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 4)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
+    monkeypatch.setattr(torch.cuda, "device", lambda device: nullcontext())
     monkeypatch.setattr(torch.cuda, "Event", _FakeEvent)
     monkeypatch.setattr(torch.Tensor, "to", _to)
     monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self)
