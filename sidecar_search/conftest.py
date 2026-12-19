@@ -6,7 +6,11 @@ import pytest
 import torch
 import torch.cuda
 
+type DeviceLikeType = str | torch.device | int
+
+# stash the real versions to prevent recursion
 _real_to = torch.Tensor.to
+_real_empty_like = torch.empty_like
 
 
 class _FakeEvent:
@@ -18,7 +22,7 @@ class _FakeEvent:
 
 def _to(
     self: torch.Tensor,
-    device: torch.device | torch.dtype | int | str | None = None,
+    device: DeviceLikeType | torch.dtype | None = None,
     dtype: torch.dtype | None = None,
     non_blocking: bool = False,
     copy: bool = False,
@@ -27,8 +31,11 @@ def _to(
 ) -> torch.Tensor:
     if isinstance(device, torch.dtype):  # `.to(dtype)` binds the first slot
         device, dtype = None, device
-    if isinstance(device, str | torch.device) and torch.device(device).type == "cuda":
-        return self  # the driver has none of these, so the move goes nowhere
+    if (
+        isinstance(device, DeviceLikeType.__value__)
+        and torch.device(device).type == "cuda"
+    ):
+        return self
     return _real_to(
         self,
         device,
@@ -36,6 +43,32 @@ def _to(
         non_blocking=non_blocking,
         copy=copy,
         memory_format=memory_format,
+    )
+
+
+def _empty_like(
+    input: torch.Tensor,
+    *,
+    memory_format: torch.memory_format | None = None,
+    dtype: torch.dtype | None = None,
+    layout: torch.layout | None = None,
+    device: DeviceLikeType | None = None,
+    pin_memory: bool | None = False,
+    requires_grad: bool | None = False,
+) -> torch.Tensor:
+    if (
+        isinstance(device, DeviceLikeType.__value__)
+        and torch.device(device).type == "cuda"
+    ):
+        device = "cpu"
+    return _real_empty_like(
+        input,
+        memory_format=memory_format,
+        dtype=dtype,
+        layout=layout,
+        device=device,
+        pin_memory=False,  # pinned CPU memory requires CUDA
+        requires_grad=requires_grad,
     )
 
 
@@ -50,4 +83,5 @@ def mock_gpu_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch.cuda, "device", lambda device: nullcontext())
     monkeypatch.setattr(torch.cuda, "Event", _FakeEvent)
     monkeypatch.setattr(torch.Tensor, "to", _to)
+    monkeypatch.setattr(torch, "empty_like", _empty_like)
     monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self)
