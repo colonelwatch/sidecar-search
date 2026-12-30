@@ -17,11 +17,17 @@ def open_parquet(path: str | Path, dim: int, bf16: bool) -> pq.ParquetWriter:
             pa.schema(schema),
             compression="lz4",
             use_byte_stream_split=["embedding"],
+            use_content_defined_chunking=True,  # make parquets Xet-friendly
         )
     else:
         # otherwise, compressing float embeddings isn't worth it
         schema["embedding"] = pa.list_(pa.float16(), dim)
-        writer = pq.ParquetWriter(str(path), pa.schema(schema), compression="none")
+        writer = pq.ParquetWriter(
+            str(path),
+            pa.schema(schema),
+            compression="none",
+            use_content_defined_chunking=True,
+        )
     return writer
 
 
