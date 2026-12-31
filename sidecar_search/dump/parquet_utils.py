@@ -15,7 +15,7 @@ def open_parquet(path: str | Path, dim: int, bf16: bool) -> pq.ParquetWriter:
         writer = pq.ParquetWriter(
             str(path),
             pa.schema(schema),
-            compression="lz4",
+            compression="zstd",
             use_dictionary=["id"],
             use_byte_stream_split=["embedding.list.element"],
             use_content_defined_chunking=True,  # make parquets Xet-friendly
