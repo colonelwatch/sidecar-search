@@ -9,14 +9,15 @@ import pyarrow.parquet as pq
 def open_parquet(path: str | Path, dim: int, bf16: bool) -> pq.ParquetWriter:
     schema: dict[str, pa.DataType] = {"id": pa.string()}
     if bf16:
-        # the conversion from bfloat16 to float32 leaves 16 bits of mantissa which are
-        # completely zero. Exploit this with byte-stream split and lz4 compression
+        # bfloat16 widened to float32 zeroes the low mantissa bits; byte-stream
+        # split isolates them, but only on the leaf path and not under a dictionary
         schema["embedding"] = pa.list_(pa.float32(), dim)
         writer = pq.ParquetWriter(
             str(path),
             pa.schema(schema),
             compression="lz4",
-            use_byte_stream_split=["embedding"],
+            use_dictionary=["id"],
+            use_byte_stream_split=["embedding.list.element"],
             use_content_defined_chunking=True,  # make parquets Xet-friendly
         )
     else:
