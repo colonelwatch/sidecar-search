@@ -13,14 +13,13 @@ from pydantic import (
 )
 from pydantic_settings import CliPositionalArg
 
-from sidecar_search.args import CommonMixin
 from sidecar_search.utils.env_utils import BF16
 
 from .database import dump_database
 from .dataset import dump_dataset
 
 
-class Dump(CommonMixin, BaseModel):
+class Dump(BaseModel):
     """Dump ID-embedding pairs from SOURCE to DEST, converting formats.
 
     The only supported input/output formats are HuggingFace (HF) datasets to

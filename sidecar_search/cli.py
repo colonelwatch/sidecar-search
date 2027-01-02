@@ -1,6 +1,7 @@
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, CliApp, CliSubCommand, SettingsConfigDict
 
+from sidecar_search.args import progress_scope
 from sidecar_search.utils.cli_utils import extract_short_description
 
 from .build.cli import Build
@@ -12,6 +13,11 @@ from .init.cli import Init
 class SidecarSearch(BaseSettings):
     """CLI build tools for sidecar indexes to add semantic search to anything."""
 
+    progress: bool = Field(
+        False,
+        validation_alias=AliasChoices("P", "progress"),
+        description="show progress",
+    )
     init: CliSubCommand[Init] = Field(description=extract_short_description(Init))
     build: CliSubCommand[Build] = Field(description=extract_short_description(Build))
     index: CliSubCommand[Index] = Field(description=extract_short_description(Index))
@@ -28,7 +34,8 @@ class SidecarSearch(BaseSettings):
     )
 
     def cli_cmd(self) -> None:
-        CliApp.run_subcommand(self)
+        with progress_scope(self.progress):
+            CliApp.run_subcommand(self)
 
 
 def main() -> int:

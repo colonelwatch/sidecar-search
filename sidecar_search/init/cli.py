@@ -3,12 +3,11 @@ import sqlite3
 from pydantic import BaseModel, Field, NewPath
 from pydantic_settings import CliPositionalArg
 
-from sidecar_search.args import CommonMixin
 from sidecar_search.utils.env_utils import BF16
 from sidecar_search.utils.table_utils import DTypeCode, create_embeddings_table
 
 
-class Init(CommonMixin, BaseModel):
+class Init(BaseModel):
     """Initialize a SQLite3 database to be used with `sidecar-search build`."""
 
     target: CliPositionalArg[NewPath] = Field(

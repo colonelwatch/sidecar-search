@@ -16,9 +16,10 @@ from pydantic import (
 )
 from pydantic_settings import CliPositionalArg
 
+from sidecar_search.args import get_progress
 from sidecar_search.utils.contextmanager_utils import del_on_exc
 
-from ..args import IndexMixin
+from ..args import IndexMixin, empty_index_path, untuned_params_path
 from ..parameters import save_params
 from ..utils.datasets_utils import load_dataset, resolve_dimensions
 from ..utils.faiss_utils import to_cpu, to_gpu
@@ -104,12 +105,12 @@ class IndexTrain(IndexMixin, BaseModel):
         train = shuffled.take(train_size)
 
         train_memmap = _provision_memmap(
-            train, self.dimensions, self.normalize, progress=self.progress
+            train, self.dimensions, self.normalize, progress=get_progress()
         )
         index = _train_index(train_memmap, factory_string)
-        with del_on_exc([self.empty_index_path, self.untuned_params_path]):
-            faiss.write_index(index, str(self.empty_index_path))
-            save_params(self.untuned_params_path, self.dimensions, self.normalize, None)
+        with del_on_exc([empty_index_path(), untuned_params_path()]):
+            faiss.write_index(index, str(empty_index_path()))
+            save_params(untuned_params_path(), self.dimensions, self.normalize, None)
 
 
 def _provision_memmap(

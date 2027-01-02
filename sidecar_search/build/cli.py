@@ -9,7 +9,7 @@ import torch
 from pydantic import AliasChoices, BaseModel, Field, FilePath
 from pydantic_settings import CliPositionalArg
 
-from sidecar_search.args import CommonMixin
+from sidecar_search.args import get_progress
 from sidecar_search.utils.env_utils import BF16, MODEL, TRUST_REMOTE_CODE
 from sidecar_search.utils.gpu_utils import iqueue
 
@@ -17,7 +17,7 @@ from .db import ParallelFilter, SharedConnection, insert_as_completed
 from .encode import PipelinedEncoder, get_model
 
 
-class Build(CommonMixin, BaseModel):
+class Build(BaseModel):
     """Encode ID-document pairs as ID-embedding pairs and store them.
 
     Reads ID-document pairs as lines of `{"id": "...", "document": "..."}` JSON
@@ -59,7 +59,7 @@ class Build(CommonMixin, BaseModel):
             batches = iqueue(batches)
 
             batches = ParallelFilter(conn).filter(
-                batches, n_tasks=self.filter_tasks, progress=self.progress
+                batches, n_tasks=self.filter_tasks, progress=get_progress()
             )
             batches = _rebatch(batches, self.batch_size)
             batches = iqueue(batches)
